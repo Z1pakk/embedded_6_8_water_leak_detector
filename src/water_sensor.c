@@ -42,11 +42,6 @@ esp_err_t water_sensor_init(water_sensor_t *a, gpio_num_t pin, gpio_num_t power_
         return err;
     }
 
-    err = gpio_set_pull_mode(pin, GPIO_PULLDOWN_ONLY);
-    if (err != ESP_OK) {
-        return err;
-    }
-
     const adc_cali_curve_fitting_config_t cali_cfg = {
         .unit_id = ADC_UNIT_1,
         .chan = a->channel,
@@ -55,6 +50,13 @@ esp_err_t water_sensor_init(water_sensor_t *a, gpio_num_t pin, gpio_num_t power_
     };
     if (adc_cali_create_scheme_curve_fitting(&cali_cfg, &a->cali) != ESP_OK) {
         a->cali = NULL;   // chip has no calibration data, fall back to rough mV
+    }
+
+    // floating between reads: no leak current through the sensor
+    a->pin = pin;
+    err = gpio_set_pull_mode(pin, GPIO_FLOATING);
+    if (err != ESP_OK) {
+        return err;
     }
 
     a->power_pin = power_pin;
@@ -73,13 +75,19 @@ esp_err_t water_sensor_init(water_sensor_t *a, gpio_num_t pin, gpio_num_t power_
 }
 
 esp_err_t water_sensor_read_mv(const water_sensor_t *a, int *mv) {
+    // pull-up: dry sensor still pulls S to GND, open S wire reads near max (FAULT)
+    esp_err_t err = gpio_set_pull_mode(a->pin, GPIO_PULLUP_ONLY);
+    if (err != ESP_OK) {
+        return err;
+    }
     gpio_set_level(a->power_pin, 1);
-    vTaskDelay(pdMS_TO_TICKS(20));        // let the output settle
+    vTaskDelay(pdMS_TO_TICKS(10));        // let the output settle
 
     int raw = 0;
-    esp_err_t err = adc_oneshot_read(s_unit, a->channel, &raw);
+    err = adc_oneshot_read(s_unit, a->channel, &raw);
 
     gpio_set_level(a->power_pin, 0);      // always off, even on error
+    gpio_set_pull_mode(a->pin, GPIO_FLOATING);   // no leak current between reads
     if (err != ESP_OK) {
         return err;
     }
